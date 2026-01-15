@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""
+LED Bar Controller for ITE 8233 (048d:7001)
+
+Controls the LED bar on Tongfang/XMG laptops using a palette-based system.
+The chip has built-in effects that cycle through a user-defined color palette.
+
+Usage:
+    ledbar on                           Turn on the LED bar
+    ledbar off                          Turn off the LED bar
+    ledbar color red                    Set single color (static)
+    ledbar color "#ff5500"              Set color by hex
+    ledbar palette rainbow              Use rainbow palette
+    ledbar palette red,green,blue       Custom palette (comma-separated)
+    ledbar effect breathing             Set effect mode
+    ledbar brightness 50                Set brightness (0-100)
+    ledbar speed 5                      Set animation speed (1-10)
+    ledbar status                       Show device status
+"""
+
+import argparse
+import sys
+
+try:
+    import usb.core
+    import usb.util
+except ImportError:
+    print("Error: pyusb not installed. Run: pip install pyusb", file=sys.stderr)
+    sys.exit(1)
+
+# Device IDs
+VENDOR_ID = 0x048d
+PRODUCT_ID = 0x7001
+
+# Commands
+CMD_EFFECT = 0x08
+CMD_STATE = 0x12
+CMD_COLOR = 0x14
+CMD_INIT = 0x1a
+
+# Effect codes
+EFFECTS = {
+    'static': 0x01,
+    'breathing': 0x02,
+    'wave': 0x03,
+    'impact': 0x04,
+    'raindrop': 0x06,
+}
+
+# Named colors
+COLORS = {
+    'red': (255, 0, 0),
+    'orange': (255, 123, 0),
+    'yellow': (255, 183, 0),
+    'green': (0, 255, 0),
+    'cyan': (0, 255, 255),
+    'blue': (0, 0, 255),
+    'purple': (136, 0, 255),
+    'magenta': (255, 0, 255),
+    'pink': (255, 105, 180),
+    'white': (255, 255, 255),
+    'warm': (255, 200, 150),
+    'cool': (200, 220, 255),
+}
+
+# Preset palettes
+PALETTES = {
+    'rainbow': [
+        (255, 0, 0),      # red
+        (255, 123, 0),    # orange
+        (255, 183, 0),    # yellow
+        (0, 255, 0),      # green
+        (0, 255, 255),    # cyan
+        (0, 0, 255),      # blue
+        (136, 0, 255),    # purple
+        (255, 0, 255),    # magenta
+    ],
+    'fire': [
+        (255, 0, 0),
+        (255, 80, 0),
+        (255, 160, 0),
+        (255, 200, 0),
+    ],
+    'ice': [
+        (0, 200, 255),
+        (0, 150, 255),
+        (0, 100, 255),
+        (100, 200, 255),
+    ],
+    'forest': [
+        (0, 255, 0),
+        (0, 200, 50),
+        (0, 150, 0),
+        (50, 200, 50),
+    ],
+}
+
+MAX_PALETTE_SIZE = 9
+
+
+class LedBar:
+    """Controller for ITE 8233 LED Bar"""
+
+    def __init__(self):
+        self.device = None
+        self.brightness = 50
+        self.speed = 3
+        self.palette = [COLORS['purple']]
+        self._connect()
+
+    def _connect(self):
+        """Find and connect to the LED bar device"""
+        self.device = usb.core.find(idVendor=VENDOR_ID, idProduct=PRODUCT_ID)
+        if self.device is None:
+            raise RuntimeError(
+                f"LED bar not found (looking for {VENDOR_ID:04x}:{PRODUCT_ID:04x})\n"
+                "Make sure the device is connected and you have permissions."
+            )
+
+        # Detach kernel driver if attached
+        for iface in range(2):
+            try:
+                if self.device.is_kernel_driver_active(iface):
+                    self.device.detach_kernel_driver(iface)
+            except (usb.core.USBError, NotImplementedError):
+                pass
+
+    def _send(self, data: list):
+        """Send an 8-byte HID SET_REPORT to the device"""
+        self.device.ctrl_transfer(
+            bmRequestType=0x21,
+            bRequest=0x09,
+            wValue=0x0300,
+            wIndex=0x0001,
+            data_or_wLength=bytes(data)
+        )
+
+    def _send_state(self):
+        """Send state sync command"""
+        self._send([CMD_STATE, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00])
+
+    def _send_palette(self):
+        """Send current palette colors to device"""
+        for i, (r, g, b) in enumerate(self.palette[:MAX_PALETTE_SIZE], start=1):
+            self._send([CMD_COLOR, 0x02, i, r, g, b, 0x00, 0x00])
+
+    def _send_effect(self, effect: int):
+        """Send effect command with current settings"""
+        num_colors = len(self.palette) if len(self.palette) > 1 else 1
+        self._send([
+            CMD_EFFECT, 0x22, effect,
+            self.speed,
+            self.brightness,
+            num_colors,
+            0x00, 0x00
+        ])
+
+    def on(self):
+        """Turn on the LED bar"""
+        self._send([CMD_EFFECT, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00])
+        self._send([CMD_INIT, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01])
+        self._send([CMD_INIT, 0x02, 0x01, 0x04, 0x00, 0x00, 0x00, 0x01])
+
+    def off(self):
+        """Turn off the LED bar"""
+        self._send_state()
+        self._send([CMD_EFFECT, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+        self._send([CMD_EFFECT, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00])
+        self._send([CMD_INIT, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01])
+
+    def set_color(self, r: int, g: int, b: int):
+        """Set a single static color"""
+        r = max(0, min(255, r))
+        g = max(0, min(255, g))
+        b = max(0, min(255, b))
+
+        self.palette = [(r, g, b)]
+        self._send([CMD_COLOR, 0x02, 1, r, g, b, 0x00, 0x00])
+        self._send_effect(EFFECTS['static'])
+
+    def set_palette(self, colors: list):
+        """Set color palette for effects"""
+        self.palette = [(max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b)))
+                        for r, g, b in colors[:MAX_PALETTE_SIZE]]
+
+    def set_effect(self, effect: str):
+        """Set the LED effect/animation mode"""
+        effect = effect.lower()
+        if effect not in EFFECTS:
+            raise ValueError(f"Unknown effect: {effect}. Choose from: {', '.join(EFFECTS.keys())}")
+
+        self._send_state()
+        self._send_palette()
+        self._send_effect(EFFECTS[effect])
+
+    def set_brightness(self, level: int):
+        """Set brightness level (0-100)"""
+        self.brightness = max(0, min(100, level))
+
+    def set_speed(self, speed: int):
+        """Set animation speed (1-10)"""
+        self.speed = max(1, min(10, speed))
+
+
+def parse_color(color_str: str) -> tuple:
+    """Parse a single color from string"""
+    color_str = color_str.lower().strip().strip('"\'')
+
+    # Named color
+    if color_str in COLORS:
+        return COLORS[color_str]
+
+    # Hex color
+    if color_str.startswith('#'):
+        color_str = color_str[1:]
+    if len(color_str) == 6:
+        try:
+            r = int(color_str[0:2], 16)
+            g = int(color_str[2:4], 16)
+            b = int(color_str[4:6], 16)
+            return (r, g, b)
+        except ValueError:
+            pass
+
+    raise ValueError(f"Unknown color: {color_str}")
+
+
+def parse_palette(palette_str: str) -> list:
+    """Parse palette from string"""
+    palette_str = palette_str.lower().strip()
+
+    # Preset palette
+    if palette_str in PALETTES:
+        return PALETTES[palette_str]
+
+    # Comma-separated colors
+    colors = []
+    for part in palette_str.split(','):
+        part = part.strip()
+        if part:
+            colors.append(parse_color(part))
+
+    if not colors:
+        raise ValueError("Empty palette")
+
+    return colors
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description='Control the ITE 8233 LED bar',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+    %(prog)s on                         Turn on
+    %(prog)s off                        Turn off
+    %(prog)s color red                  Static red
+    %(prog)s color "#ff5500"            Static orange (hex)
+    %(prog)s palette rainbow            Set rainbow palette
+    %(prog)s palette red,green,blue     Custom palette
+    %(prog)s effect breathing           Breathing effect
+    %(prog)s brightness 75              Set brightness
+    %(prog)s speed 5                    Set speed
+
+Colors: """ + ', '.join(COLORS.keys()) + """
+Palettes: """ + ', '.join(PALETTES.keys()) + """
+Effects: """ + ', '.join(EFFECTS.keys())
+    )
+
+    subparsers = parser.add_subparsers(dest='command', help='Command')
+
+    # On/Off
+    subparsers.add_parser('on', help='Turn on the LED bar')
+    subparsers.add_parser('off', help='Turn off the LED bar')
+
+    # Color
+    color_parser = subparsers.add_parser('color', help='Set single static color')
+    color_parser.add_argument('color', help='Color name or hex code')
+
+    # Palette
+    palette_parser = subparsers.add_parser('palette', help='Set color palette')
+    palette_parser.add_argument('palette', help='Palette name or comma-separated colors')
+    palette_parser.add_argument('-e', '--effect', default='breathing',
+                                choices=list(EFFECTS.keys()), help='Effect to apply')
+
+    # Effect
+    effect_parser = subparsers.add_parser('effect', help='Set effect mode')
+    effect_parser.add_argument('effect', choices=list(EFFECTS.keys()), help='Effect name')
+
+    # Brightness
+    bright_parser = subparsers.add_parser('brightness', help='Set brightness')
+    bright_parser.add_argument('level', type=int, help='Brightness 0-100')
+    bright_parser.add_argument('-e', '--effect', default='static',
+                               choices=list(EFFECTS.keys()), help='Effect to apply')
+
+    # Speed
+    speed_parser = subparsers.add_parser('speed', help='Set animation speed')
+    speed_parser.add_argument('speed', type=int, help='Speed 1-10')
+    speed_parser.add_argument('-e', '--effect', default='breathing',
+                              choices=list(EFFECTS.keys()), help='Effect to apply')
+
+    # Status
+    subparsers.add_parser('status', help='Show device status')
+
+    args = parser.parse_args()
+
+    if not args.command:
+        parser.print_help()
+        return 0
+
+    try:
+        bar = LedBar()
+
+        if args.command == 'on':
+            bar.on()
+            print("LED bar turned on")
+
+        elif args.command == 'off':
+            bar.off()
+            print("LED bar turned off")
+
+        elif args.command == 'color':
+            r, g, b = parse_color(args.color)
+            bar.set_color(r, g, b)
+            print(f"Color: RGB({r}, {g}, {b}) #{r:02x}{g:02x}{b:02x}")
+
+        elif args.command == 'palette':
+            colors = parse_palette(args.palette)
+            bar.set_palette(colors)
+            bar.set_effect(args.effect)
+            print(f"Palette: {len(colors)} colors, effect: {args.effect}")
+            for i, (r, g, b) in enumerate(colors, 1):
+                print(f"  {i}: RGB({r}, {g}, {b}) #{r:02x}{g:02x}{b:02x}")
+
+        elif args.command == 'effect':
+            bar.set_effect(args.effect)
+            print(f"Effect: {args.effect}")
+
+        elif args.command == 'brightness':
+            bar.set_brightness(args.level)
+            bar.set_effect(args.effect)
+            print(f"Brightness: {args.level}%")
+
+        elif args.command == 'speed':
+            bar.set_speed(args.speed)
+            bar.set_effect(args.effect)
+            print(f"Speed: {args.speed}")
+
+        elif args.command == 'status':
+            print(f"Device: ITE 8233 LED Bar ({VENDOR_ID:04x}:{PRODUCT_ID:04x})")
+            print(f"Status: Connected")
+            print(f"Effects: {', '.join(EFFECTS.keys())}")
+            print(f"Palettes: {', '.join(PALETTES.keys())}")
+            print(f"Colors: {', '.join(COLORS.keys())}")
+
+        return 0
+
+    except RuntimeError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    except usb.core.USBError as e:
+        print(f"USB Error: {e}", file=sys.stderr)
+        print("Try running with sudo or check udev rules.", file=sys.stderr)
+        return 1
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
