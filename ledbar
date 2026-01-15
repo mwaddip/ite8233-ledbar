@@ -30,7 +30,8 @@ except ImportError:
 
 # Device IDs
 VENDOR_ID = 0x048d
-PRODUCT_ID = 0x7001
+# Known product IDs, but we also match by product string containing "8233"
+KNOWN_PRODUCT_IDS = [0x7000, 0x7001]
 
 # Commands
 CMD_EFFECT = 0x08
@@ -110,10 +111,31 @@ class LedBar:
 
     def _connect(self):
         """Find and connect to the LED bar device"""
-        self.device = usb.core.find(idVendor=VENDOR_ID, idProduct=PRODUCT_ID)
+        self.device = None
+        self.product_id = None
+
+        # Search all devices from ITE vendor
+        devices = usb.core.find(find_all=True, idVendor=VENDOR_ID)
+        for dev in devices:
+            # Check known product IDs first
+            if dev.idProduct in KNOWN_PRODUCT_IDS:
+                self.device = dev
+                self.product_id = dev.idProduct
+                break
+
+            # Fall back to checking product string for "8233"
+            try:
+                product = usb.util.get_string(dev, dev.iProduct)
+                if product and '8233' in product:
+                    self.device = dev
+                    self.product_id = dev.idProduct
+                    break
+            except (usb.core.USBError, ValueError):
+                pass
+
         if self.device is None:
             raise RuntimeError(
-                f"LED bar not found (looking for {VENDOR_ID:04x}:{PRODUCT_ID:04x})\n"
+                "LED bar not found (looking for ITE 8233 devices)\n"
                 "Make sure the device is connected and you have permissions."
             )
 
@@ -347,7 +369,7 @@ Effects: """ + ', '.join(EFFECTS.keys())
             print(f"Speed: {args.speed}")
 
         elif args.command == 'status':
-            print(f"Device: ITE 8233 LED Bar ({VENDOR_ID:04x}:{PRODUCT_ID:04x})")
+            print(f"Device: ITE 8233 LED Bar ({VENDOR_ID:04x}:{bar.product_id:04x})")
             print(f"Status: Connected")
             print(f"Effects: {', '.join(EFFECTS.keys())}")
             print(f"Palettes: {', '.join(PALETTES.keys())}")
