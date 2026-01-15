@@ -4,29 +4,56 @@ A Linux command-line tool for controlling the ITE 8233 LED bar found on Tongfang
 
 ## Supported Hardware
 
-- **Device**: ITE 8233 (USB ID `048d:7001`)
+- **Device**: ITE 8233 (USB IDs `048d:7000`, `048d:7001`, or any with "8233" in product string)
 - **Found in**: Tongfang GM5IX7A, XMG laptops, and similar
 
 ## Installation
 
-### Dependencies
+### Quick Install
 
 ```bash
-pip install pyusb
+sudo ./install.sh
 ```
 
-### Install the script
+This will:
+- Install dependencies (python3-usb via system package manager when possible)
+- Install the `ledbar` command to `/usr/local/bin/`
+- Set up udev rules for non-root access
+
+If `ledbar` already exists from another tool, it installs as `ledbar-ite8233` instead.
+
+### Manual Installation
+
+#### Dependencies
+
+On Debian/Ubuntu/Mint:
+```bash
+sudo apt install python3-usb
+```
+
+On Fedora:
+```bash
+sudo dnf install python3-pyusb
+```
+
+On Arch:
+```bash
+sudo pacman -S python-pyusb
+```
+
+#### Install the script
 
 ```bash
 sudo cp ledbar /usr/local/bin/
 sudo chmod +x /usr/local/bin/ledbar
 ```
 
-### Udev rules (for non-root access)
+#### Udev rules (for non-root access)
 
 Create `/etc/udev/rules.d/99-ite8233-ledbar.rules`:
 
 ```
+SUBSYSTEM=="usb", ATTR{idVendor}=="048d", ATTR{idProduct}=="7000", MODE="0666"
 SUBSYSTEM=="usb", ATTR{idVendor}=="048d", ATTR{idProduct}=="7001", MODE="0666"
 ```
 
